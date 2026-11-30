@@ -150,15 +150,32 @@ def cell_glyphs(gray, layout: dict, row: str) -> list:
             )
             for k in range(n)
         ]
-    def _glyph_from(cell) -> np.ndarray | None:
+    def _strip_full_lines(b: np.ndarray) -> np.ndarray:
+        # 格子竖向错位时横边框会落入裁剪带并与字顶连成一体，导致整格被
+        # 边框过滤器丢弃；先把含 ≥80% 连续暗段的行清零，断开线-字粘连。
+        b = b.copy()
+        wd = b.shape[1]
+        for y in range(b.shape[0]):
+            run = best = 0
+            for v in b[y]:
+                run = run + 1 if v else 0
+                best = max(best, run)
+            if best >= wd * 0.8:
+                b[y] = 0
+        return b
+
+    def _glyph_from(cell, strip_lines: bool = False) -> np.ndarray | None:
         b = cell < DARK
+        if strip_lines:
+            b = _strip_full_lines(b)
         if b.sum() < 20:
             return None
         lab, sizes = _components(b)
+        mx = max(sizes) if sizes else 0
         keep = set()
         for i, sz in enumerate(sizes):
-            if sz < 6:
-                continue  # JPEG 噪点
+            if sz < 6 or (strip_lines and sz < mx * 0.15):
+                continue  # JPEG 噪点 / 断线残余贴边碎条
             ys2, xs2 = np.where(lab == i + 1)
             gh, gw = int(ys2.max() - ys2.min()) + 1, int(xs2.max() - xs2.min()) + 1
             touches_edge = (ys2[0] == 0 or xs2[0] == 0
@@ -178,10 +195,11 @@ def cell_glyphs(gray, layout: dict, row: str) -> list:
         cell = _glyph_from(gray[int(h * fy0):int(h * fy1), x0:x1])
         if cell is None:
             # 部分导出尺寸下字身超出比例行带（如五码 "1" 下沿被裁），
-            # 纵向扩边重提一次——贴边长线仍由边框过滤器剔除。
+            # 或格线错位使横边框与字顶粘连——纵向扩边＋断线重提一次，
+            # 贴边长线仍由边框过滤器剔除。
             y0 = max(0, int(h * fy0) - 4)
             y1 = min(h, int(h * fy1) + 8)
-            cell = _glyph_from(gray[y0:y1, x0:x1])
+            cell = _glyph_from(gray[y0:y1, x0:x1], strip_lines=True)
         out.append(cell)
     return out
 
